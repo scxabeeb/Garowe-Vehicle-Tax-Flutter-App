@@ -630,4 +630,89 @@ class ApiService {
       return null;
     }
   }
+
+  // =======================
+  // eDahab
+  // =======================
+
+  /// Sends an eDahab payment request to the customer's phone for an invoice.
+  /// Returns {'success': bool, 'message': String, 'isPaid': bool}.
+  static Future<Map<String, dynamic>> requestEdahabPayment(
+    int paymentId,
+    String phoneNumber, {
+    String? accessToken,
+  }) async {
+    try {
+      final response = await http
+          .post(
+            Uri.parse('$baseUrl/edahab/$paymentId/request'),
+            headers: _jsonHeaders(accessToken: accessToken),
+            body: jsonEncode({'phoneNumber': phoneNumber}),
+          )
+          .timeout(const Duration(seconds: 40));
+
+      Map<String, dynamic> body = {};
+      if (response.body.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(response.body);
+          if (decoded is Map<String, dynamic>) body = decoded;
+        } catch (_) {}
+      }
+
+      final ok = response.statusCode >= 200 && response.statusCode < 300;
+      return {
+        'success': ok,
+        'isPaid': body['isPaid'] == true,
+        'message': (body['message'] ??
+                (ok ? 'Payment request sent.' : 'Failed to send eDahab request.'))
+            .toString(),
+      };
+    } on TimeoutException {
+      return {
+        'success': false,
+        'isPaid': false,
+        'message': 'Request timed out. Please check your internet and try again.',
+      };
+    } on SocketException {
+      return {
+        'success': false,
+        'isPaid': false,
+        'message': 'No internet connection. Please check your network.',
+      };
+    } on http.ClientException {
+      return {
+        'success': false,
+        'isPaid': false,
+        'message': 'Network error while connecting to server.',
+      };
+    }
+  }
+
+  /// Asks the server to check eDahab. The server marks the invoice Paid once
+  /// the customer approves. Returns null on network errors.
+  static Future<Map<String, dynamic>?> checkEdahabStatus(
+    int paymentId, {
+    String? accessToken,
+  }) async {
+    try {
+      final response = await http
+          .get(
+            Uri.parse('$baseUrl/edahab/$paymentId/status'),
+            headers: _acceptHeaders(accessToken: accessToken),
+          )
+          .timeout(const Duration(seconds: 40));
+
+      if (response.statusCode < 200 || response.statusCode >= 300) return null;
+      final decoded = jsonDecode(response.body);
+      return decoded is Map<String, dynamic> ? decoded : null;
+    } on TimeoutException {
+      return null;
+    } on SocketException {
+      return null;
+    } on http.ClientException {
+      return null;
+    } on FormatException {
+      return null;
+    }
+  }
 }
