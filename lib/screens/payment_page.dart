@@ -31,6 +31,11 @@ class _PaymentPageState extends State<PaymentPage> {
   final ownerCtrl = TextEditingController();
   final mobileCtrl = TextEditingController();
   final qtyCtrl = TextEditingController(text: '1');
+  final edahabCtrl = TextEditingController();
+
+  /// 'golis' (customer pays with the shortcode) or 'edahab' (push request
+  /// to the customer's eDahab number right after the invoice is generated).
+  String paymentMethod = 'golis';
 
   bool loading = false;
   bool showRegister = false;
@@ -84,6 +89,7 @@ class _PaymentPageState extends State<PaymentPage> {
     ownerCtrl.dispose();
     mobileCtrl.dispose();
     qtyCtrl.dispose();
+    edahabCtrl.dispose();
     super.dispose();
   }
 
@@ -326,6 +332,7 @@ class _PaymentPageState extends State<PaymentPage> {
   void resetAfterPayment() {
     ownerCtrl.clear();
     mobileCtrl.clear();
+    edahabCtrl.clear();
     qtyCtrl.text = '1';
 
     setState(() {
@@ -349,6 +356,7 @@ class _PaymentPageState extends State<PaymentPage> {
   void backToSearch() {
     ownerCtrl.clear();
     mobileCtrl.clear();
+    edahabCtrl.clear();
 
     setState(() {
       showRegister = false;
@@ -506,6 +514,8 @@ class _PaymentPageState extends State<PaymentPage> {
     required String billNo,
     required String paymentId,
     required String shortCode,
+    String? edahabNumber,
+    bool edahabRequestSent = false,
   }) async {
     if (vehicle == null || selectedMovementId == null) return;
 
@@ -536,6 +546,11 @@ class _PaymentPageState extends State<PaymentPage> {
 
           onRefreshPaymentStatus: _refreshInvoicePreviewSnapshot,
           autoPrintWhenPaid: true,
+          edahabNumber: edahabNumber ??
+              (paymentMethod == 'edahab'
+                  ? _normalizeEdahabNumber(edahabCtrl.text)
+                  : null),
+          edahabRequestSent: edahabRequestSent,
         ),
       ),
     );
@@ -625,6 +640,26 @@ class _PaymentPageState extends State<PaymentPage> {
     });
   }
 
+  /// eDahab numbers are the 9 local digits (e.g. 62xxxxxxx). Accepts
+  /// "062...", "252 62 ...", "+25262...". Returns null if not valid.
+  static String? _normalizeEdahabNumber(String input) {
+    var digits = input.replaceAll(RegExp(r'[^0-9]'), '');
+    if (digits.startsWith('00252')) digits = digits.substring(5);
+    if (digits.startsWith('252') && digits.length > 9) digits = digits.substring(3);
+    if (digits.startsWith('0')) digits = digits.substring(1);
+    return RegExp(r'^6[0-9]{8}$').hasMatch(digits) ? digits : null;
+  }
+
+  void _selectPaymentMethod(String method) {
+    setState(() {
+      paymentMethod = method;
+      if (method == 'edahab' && edahabCtrl.text.trim().isEmpty) {
+        // Start from the vehicle owner's number; the collector can change it.
+        edahabCtrl.text = _normalizeEdahabNumber(mobileCtrl.text) ?? '';
+      }
+    });
+  }
+
   Future<void> _generateInvoicePreview() async {
     if (invoiceGenerated) {
       if (previewInvoiceNumber != null &&
@@ -659,6 +694,15 @@ class _PaymentPageState extends State<PaymentPage> {
     }
 
     calcTotal();
+
+    String? edahabNumber;
+    if (paymentMethod == 'edahab') {
+      edahabNumber = _normalizeEdahabNumber(edahabCtrl.text);
+      if (edahabNumber == null) {
+        showMsg("Enter the customer's eDahab number (9 digits, e.g. 62xxxxxxx).");
+        return;
+      }
+    }
 
     final token = await _getAccessToken();
     if (token == null || token.isEmpty) {
@@ -736,12 +780,36 @@ class _PaymentPageState extends State<PaymentPage> {
 
     if (!mounted) return;
 
+    var edahabSent = false;
+    if (edahabNumber != null) {
+      final paymentIdNumber = int.tryParse(previewPayment.replaceAll(RegExp(r'[^0-9]'), ''));
+      if (paymentIdNumber != null) {
+        setState(() => loading = true);
+        final result = await ApiService.requestEdahabPayment(
+          paymentIdNumber,
+          edahabNumber,
+          accessToken: token,
+        );
+        if (!mounted) return;
+        setState(() => loading = false);
+        edahabSent = result['success'] == true;
+        showMsg(
+          (result['message'] ?? '').toString(),
+          isError: !edahabSent,
+        );
+      }
+    }
+
+    if (!mounted) return;
+
     await _openReceiptPreview(
       receiptNumber: previewInvoice,
       billNo: previewBill,
       paymentId: previewPayment,
       shortCode:
           previewShortCode ?? ReceiptIdFormatter.buildPaymentShortCode(previewPayment),
+      edahabNumber: edahabNumber,
+      edahabRequestSent: edahabSent,
     );
   }
 
@@ -1445,6 +1513,49 @@ class _PaymentPageState extends State<PaymentPage> {
                         previewShortCode = null;
                       }),
                     ),
+                    // Payment method appears only once a tariff is chosen.
+                    if (selectedMovementId != null) ...[
+                    const SizedBox(height: 16),
+                    const Text(
+                      'Payment Method',
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 8),
+                    SegmentedButton<String>(
+                      segments: const [
+                        ButtonSegment(
+                          value: 'golis',
+                          label: Text('Golis'),
+                          icon: Icon(Icons.dialpad),
+                        ),
+                        ButtonSegment(
+                          value: 'edahab',
+                          label: Text('eDahab'),
+                          icon: Icon(Icons.phone_android),
+                        ),
+                      ],
+                      selected: {paymentMethod},
+                      onSelectionChanged: loading || invoiceGenerated
+                          ? null
+                          : (value) => _selectPaymentMethod(value.first),
+                    ),
+                    if (paymentMethod == 'edahab') ...[
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: edahabCtrl,
+                        enabled: !loading && !invoiceGenerated,
+                        keyboardType: TextInputType.phone,
+                        decoration: const InputDecoration(
+                          labelText: "Customer's eDahab Number",
+                          hintText: '62xxxxxxx',
+                          prefixText: '+252 ',
+                          helperText:
+                              'The customer gets a request on this phone to approve the payment.',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ],
+                    ],
                     if (isAdmin) ...[
                       const SizedBox(height: 12),
                       OutlinedButton.icon(
@@ -1489,8 +1600,12 @@ class _PaymentPageState extends State<PaymentPage> {
                               invoiceGenerated
                           ? null
                           : _generateInvoicePreview,
-                      icon: const Icon(Icons.receipt_long),
-                      label: const Text('GENERATE RECEIPT'),
+                      icon: Icon(paymentMethod == 'edahab'
+                          ? Icons.send_to_mobile
+                          : Icons.receipt_long),
+                      label: Text(paymentMethod == 'edahab'
+                          ? 'GENERATE & SEND eDAHAB REQUEST'
+                          : 'GENERATE RECEIPT'),
                     ),
                     if (invoicePaid) ...[
                       const SizedBox(height: 12),

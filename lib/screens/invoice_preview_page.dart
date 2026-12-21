@@ -6,9 +6,12 @@ import 'package:intl/intl.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:unified_esc_pos_printer/unified_esc_pos_printer.dart';
 
+import '../services/api_service.dart';
 import '../services/esc_pos_printer_service.dart';
+import '../services/session.dart';
 import '../theme/brand_theme.dart';
 import '../utils/receipt_id_formatter.dart';
 import '../widgets/app_bottom_nav.dart';
@@ -37,6 +40,11 @@ class InvoicePreviewPage extends StatefulWidget {
   final Future<Map<String, String>?> Function()? onRefreshPaymentStatus;
   final bool autoPrintWhenPaid;
 
+  /// eDahab number chosen before the invoice was generated.
+  final String? edahabNumber;
+
+  /// True when the eDahab request was already sent: the page waits for approval.
+  final bool edahabRequestSent;
 
   const InvoicePreviewPage({
     super.key,
@@ -59,6 +67,8 @@ class InvoicePreviewPage extends StatefulWidget {
 
     this.onRefreshPaymentStatus,
     this.autoPrintWhenPaid = false,
+    this.edahabNumber,
+    this.edahabRequestSent = false,
   });
 
   @override
@@ -79,6 +89,14 @@ class _InvoicePreviewPageState extends State<InvoicePreviewPage> {
   bool _hasAutoPrintedAfterPaid = false;
   Timer? _refreshTimer;
 
+  // eDahab
+  Timer? _edahabTimer;
+  bool _sendingEdahab = false;
+  bool _edahabPending = false;
+  bool _checkingEdahab = false;
+  String? _edahabNumber;
+  DateTime? _edahabSentAt;
+
   DateTime _toEat(DateTime input) => input.toUtc().add(_eatOffset);
 
   @override
@@ -92,11 +110,19 @@ class _InvoicePreviewPageState extends State<InvoicePreviewPage> {
     _hasAutoPrintedAfterPaid = _isPaid;
     _startAutoRefresh();
     unawaited(_refreshFromBackendStatus());
+
+    _edahabNumber = widget.edahabNumber;
+    if (widget.edahabRequestSent && !_isPaid) {
+      _edahabPending = true;
+      _edahabSentAt = DateTime.now();
+      _startEdahabPolling();
+    }
   }
 
   @override
   void dispose() {
     _refreshTimer?.cancel();
+    _edahabTimer?.cancel();
     _printerService.dispose();
     super.dispose();
   }
@@ -326,6 +352,153 @@ class _InvoicePreviewPageState extends State<InvoicePreviewPage> {
     );
   }
 
+  Future<String?> _accessToken() async {
+    final token = Session.accessToken;
+    if (token != null && token.isNotEmpty) return token;
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getString('accessToken');
+    if (saved != null && saved.isNotEmpty) Session.accessToken = saved;
+    return saved;
+  }
+
+  int? get _paymentIdNumber {
+    final digits = _paymentId.replaceAll(RegExp(r'[^0-9]'), '');
+    return digits.isEmpty ? null : int.tryParse(digits);
+  }
+
+  Future<void> _payWithEdahab() async {
+    final paymentId = _paymentIdNumber;
+    if (_isPaid || _sendingEdahab || paymentId == null) return;
+
+    final controller = TextEditingController(text: _edahabNumber ?? '');
+    final number = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Pay with eDahab'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Amount: ${_amount(widget.totalAmount)}'),
+            const SizedBox(height: 12),
+            TextField(
+              controller: controller,
+              autofocus: true,
+              keyboardType: TextInputType.phone,
+              decoration: const InputDecoration(
+                labelText: "Customer's eDahab number",
+                hintText: '62xxxxxxx',
+                prefixText: '+252 ',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'The customer will get a message on their phone to approve the payment.',
+              style: TextStyle(fontSize: 12, color: BrandColors.textSecondary),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
+            child: const Text('Send request'),
+          ),
+        ],
+      ),
+    );
+
+    if (!mounted || number == null || number.isEmpty) return;
+
+    setState(() => _sendingEdahab = true);
+    final token = await _accessToken();
+    final result = await ApiService.requestEdahabPayment(
+      paymentId,
+      number,
+      accessToken: token,
+    );
+    if (!mounted) return;
+
+    final ok = result['success'] == true;
+    setState(() {
+      _sendingEdahab = false;
+      if (ok) {
+        _edahabNumber = number;
+        _edahabSentAt = DateTime.now();
+        _edahabPending = result['isPaid'] != true;
+      }
+    });
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text((result['message'] ?? '').toString())),
+    );
+
+    if (ok) {
+      if (result['isPaid'] == true) {
+        await _checkEdahab();
+      } else {
+        _startEdahabPolling();
+      }
+    }
+  }
+
+  void _startEdahabPolling() {
+    _edahabTimer?.cancel();
+    _edahabTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+      if (!mounted) return;
+      final sentAt = _edahabSentAt;
+      // Stop asking after 10 minutes; the server keeps checking in the background.
+      if (sentAt != null &&
+          DateTime.now().difference(sentAt) > const Duration(minutes: 10)) {
+        _edahabTimer?.cancel();
+        setState(() => _edahabPending = false);
+        return;
+      }
+      unawaited(_checkEdahab());
+    });
+  }
+
+  Future<void> _checkEdahab() async {
+    final paymentId = _paymentIdNumber;
+    if (paymentId == null || _checkingEdahab) return;
+    _checkingEdahab = true;
+    try {
+      final token = await _accessToken();
+      final result =
+          await ApiService.checkEdahabStatus(paymentId, accessToken: token);
+      if (!mounted || result == null) return;
+      if (result['isPaid'] != true) return;
+
+      _edahabTimer?.cancel();
+      final becamePaid = !_isPaid;
+      setState(() {
+        _isPaid = true;
+        _edahabPending = false;
+      });
+
+      // Pick up the receipt numbers the server assigned.
+      if (widget.onRefreshPaymentStatus != null) {
+        await _refreshFromBackendStatus();
+      }
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('eDahab payment received.')),
+      );
+
+      if (becamePaid && widget.autoPrintWhenPaid && !_hasAutoPrintedAfterPaid) {
+        _hasAutoPrintedAfterPaid = true;
+        await _printInvoice();
+      }
+    } finally {
+      _checkingEdahab = false;
+    }
+  }
+
   void _onNavBarTap(int index) {
     switch (index) {
       case 0:
@@ -478,6 +651,47 @@ class _InvoicePreviewPageState extends State<InvoicePreviewPage> {
                   Text(
                       'Shortcode: ${ReceiptIdFormatter.trimValue(_shortCode)}'),
                 const SizedBox(height: 20),
+                if (!_isPaid && _paymentIdNumber != null) ...[
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: _sendingEdahab ? null : _payWithEdahab,
+                      icon: _sendingEdahab
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.phone_android),
+                      label: Text(_sendingEdahab
+                          ? 'SENDING...'
+                          : _edahabPending
+                              ? 'Resend eDahab request'
+                              : 'Pay with eDahab'),
+                    ),
+                  ),
+                  if (_edahabPending) ...[
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Waiting for ${_edahabNumber ?? 'the customer'} to approve on eDahab...',
+                            style: const TextStyle(
+                                color: BrandColors.textSecondary),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                ],
                 if (widget.canRecordPayment) ...[
                   SizedBox(
                     width: double.infinity,
