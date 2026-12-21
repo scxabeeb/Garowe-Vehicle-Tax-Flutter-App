@@ -370,7 +370,7 @@ class _InvoicePreviewPageState extends State<InvoicePreviewPage> {
     final paymentId = _paymentIdNumber;
     if (_isPaid || _sendingEdahab || paymentId == null) return;
 
-    final controller = TextEditingController(text: _edahabNumber ?? '');
+    final controller = TextEditingController(text: _edahabNumber ?? '66');
     final number = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -387,7 +387,7 @@ class _InvoicePreviewPageState extends State<InvoicePreviewPage> {
               keyboardType: TextInputType.phone,
               decoration: const InputDecoration(
                 labelText: "Customer's eDahab number",
-                hintText: '62xxxxxxx',
+                hintText: '66xxxxxxx',
                 prefixText: '+252 ',
                 border: OutlineInputBorder(),
               ),

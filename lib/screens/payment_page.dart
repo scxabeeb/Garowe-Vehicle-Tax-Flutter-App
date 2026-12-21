@@ -31,7 +31,10 @@ class _PaymentPageState extends State<PaymentPage> {
   final ownerCtrl = TextEditingController();
   final mobileCtrl = TextEditingController();
   final qtyCtrl = TextEditingController(text: '1');
-  final edahabCtrl = TextEditingController();
+  /// eDahab number box starts with "66" (after the +252 prefix); the collector
+  /// types the rest. It is never filled from the owner's (Golis) number.
+  static const String _edahabStart = '66';
+  final edahabCtrl = TextEditingController(text: _edahabStart);
 
   /// 'golis' (customer pays with the shortcode) or 'edahab' (push request
   /// to the customer's eDahab number right after the invoice is generated).
@@ -332,7 +335,7 @@ class _PaymentPageState extends State<PaymentPage> {
   void resetAfterPayment() {
     ownerCtrl.clear();
     mobileCtrl.clear();
-    edahabCtrl.clear();
+    edahabCtrl.text = _edahabStart;
     qtyCtrl.text = '1';
 
     setState(() {
@@ -356,7 +359,7 @@ class _PaymentPageState extends State<PaymentPage> {
   void backToSearch() {
     ownerCtrl.clear();
     mobileCtrl.clear();
-    edahabCtrl.clear();
+    edahabCtrl.text = _edahabStart;
 
     setState(() {
       showRegister = false;
@@ -654,8 +657,7 @@ class _PaymentPageState extends State<PaymentPage> {
     setState(() {
       paymentMethod = method;
       if (method == 'edahab' && edahabCtrl.text.trim().isEmpty) {
-        // Start from the vehicle owner's number; the collector can change it.
-        edahabCtrl.text = _normalizeEdahabNumber(mobileCtrl.text) ?? '';
+        edahabCtrl.text = _edahabStart;
       }
     });
   }
@@ -699,7 +701,7 @@ class _PaymentPageState extends State<PaymentPage> {
     if (paymentMethod == 'edahab') {
       edahabNumber = _normalizeEdahabNumber(edahabCtrl.text);
       if (edahabNumber == null) {
-        showMsg("Enter the customer's eDahab number (9 digits, e.g. 62xxxxxxx).");
+        showMsg("Enter the customer's eDahab number (9 digits, e.g. 66xxxxxxx).");
         return;
       }
     }
@@ -1547,10 +1549,10 @@ class _PaymentPageState extends State<PaymentPage> {
                         keyboardType: TextInputType.phone,
                         decoration: const InputDecoration(
                           labelText: "Customer's eDahab Number",
-                          hintText: '62xxxxxxx',
+                          hintText: '66xxxxxxx',
                           prefixText: '+252 ',
                           helperText:
-                              'The customer gets a request on this phone to approve the payment.',
+                              "Type the customer's eDahab number. They get a request on this phone to approve the payment.",
                           border: OutlineInputBorder(),
                         ),
                       ),
