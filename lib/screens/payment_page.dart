@@ -543,7 +543,8 @@ class _PaymentPageState extends State<PaymentPage> {
           collectorName: Session.username ?? '-',
           paidAt: now,
           isPaid: invoicePaid,
-          canRecordPayment: isAdmin,
+          // Manual collection is off: invoices are paid through Golis or eDahab only.
+          canRecordPayment: false,
           canPrintInvoice: isAdmin,
           onRecordPayment: _recordPaymentFromInvoice,
 
