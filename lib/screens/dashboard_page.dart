@@ -353,7 +353,10 @@ class _DashboardPageState extends State<DashboardPage> {
 
   Future<Map<String, dynamic>?> _loadReceipt(int paymentId) async {
     final res = await http
-        .get(Uri.parse('${ApiService.baseUrl}/payments/$paymentId/receipt'))
+        .get(
+          Uri.parse('${ApiService.baseUrl}/payments/$paymentId/receipt'),
+          headers: await _authHeaders(),
+        )
         .timeout(const Duration(seconds: 20));
 
     if (res.statusCode != 200) return null;
